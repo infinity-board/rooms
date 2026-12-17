@@ -49,7 +49,7 @@ class PreviewTest {
         override fun playFavorite(r: Room, f: Favorite) {}; override fun turntable(r: Room) {}
         override fun toggleMember(r: Room, p: Player) {}; override fun pauseAll() {}
         override fun chooseTurntable(p: Player?) {}; override fun search() {}; override fun page(delta: Int) {}
-        override fun toggleAudiobooks() {}
+        override fun toggleAudiobooks() {}; override fun tvLevel(r: Room, type: String, delta: Int) {}
         override fun runPreset(p: Preset) {}; override fun editPreset(index: Int) {}; override fun pickPresetFavorite(f: Favorite) {}
         override fun toggleDraftSpeaker(p: Player) {}; override fun draftVolume(p: Player, delta: Int) {}
         override fun savePreset() {}; override fun renamePreset() {}; override fun deletePreset() {}
@@ -82,6 +82,9 @@ class PreviewTest {
             browse += Model.Level("Hot Buttered Soul", listOf(Model.Entry("Use this album", "4 songs", play = true) {}) +
                 listOf("Walk On By", "Hyperbolicsyllabicsesquedalymistic", "One Woman", "By the Time I Get to Phoenix").map { Model.Entry(it, "Isaac Hayes") {} })
         }
+        render("8b-home-missing-speaker") {
+            presets = listOf(Preset("Old movie night", favorites!!.first(), linkedMapOf("GONE" to 30, "S" to 25)), Preset("Gone", favorites!!.first(), linkedMapOf("GONE" to 30)))
+        }
         render("8-home-no-presets") { presets = emptyList() }
         render("9-room-grouped") {
             rooms = listOf(Room("1", kueche, listOf(kueche, buero)), Room("4", five, listOf(five)), Room("3", back, listOf(back, bar)))
@@ -97,6 +100,11 @@ class PreviewTest {
             rooms = listOf(Room("1", kueche, listOf(kueche, buero, five, back, bar)))
             states = mapOf("K" to RoomState(playing = true, title = "NTS 1", subtitle = "NTS Radio", volume = 18, speakerVolumes = mapOf("K" to 22, "O" to 14, "T" to 10, "B" to 20, "S" to 20)))
             screen = Screen.RoomPage("K"); scrolls["room-1"] = 9999f
+        }
+        render("9d-room-tv") {
+            rooms = listOf(Room("1", bar, listOf(bar)), Room("2", kueche, listOf(kueche)))
+            states = mapOf("S" to RoomState(playing = true, title = "TV", volume = 30, homeTheater = "S", surround = 3, sub = -2))
+            screen = Screen.RoomPage("S")
         }
         render("10-library-album") {
             screen = Screen.Library("K")

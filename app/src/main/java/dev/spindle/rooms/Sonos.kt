@@ -28,6 +28,10 @@ data class RoomState(
     val volume: Int = 0,
     /** Each speaker's own volume, filled in only when the room is a group. */
     val speakerVolumes: Map<String, Int> = emptyMap(),
+    /** For a soundbar room: the soundbar's uuid and its surround and sub levels (-15…+15), if it has them. */
+    val homeTheater: String? = null,
+    val surround: Int? = null,
+    val sub: Int? = null,
 ) {
     val word get() = when { playing -> "Playing"; paused -> "Paused"; title.isNotEmpty() -> "Stopped"; else -> "" }
 }
@@ -158,9 +162,13 @@ object Sonos {
         val m = async { soap(ip, AVT, "GetMediaInfo", "InstanceID" to 0) }
         val v = async { runCatching { soap(ip, GRC, "GetGroupVolume", "InstanceID" to 0) }.getOrNull() }
         val each = if (room.members.size > 1) room.members.map { p -> async { p.uuid to runCatching { getVolume(p) }.getOrNull() } } else emptyList()
+        val ht = room.members.firstOrNull { isHomeTheater(it) }
+        val sur = ht?.let { h -> async { getEQ(h, "SurroundLevel") } }
+        val sub = ht?.let { h -> async { getEQ(h, "SubGain") } }
         describe(tag(t.await(), "CurrentTransportState"), p.await(), m.await(), everyone)
             .copy(volume = v.await()?.let { tag(it, "CurrentVolume").toIntOrNull() } ?: 0,
-                speakerVolumes = each.awaitAll().mapNotNull { (k, x) -> x?.let { k to it } }.toMap())
+                speakerVolumes = each.awaitAll().mapNotNull { (k, x) -> x?.let { k to it } }.toMap(),
+                homeTheater = ht?.uuid, surround = sur?.await(), sub = sub?.await())
     }
 
     suspend fun favorites(ip: String): List<Favorite> {
@@ -168,6 +176,14 @@ object Sonos {
             "Filter" to "dc:title,res,dc:creator,upnp:albumArtURI,r:resMD", "StartingIndex" to 0, "RequestedCount" to 200, "SortCriteria" to "")
         return parseFavorites(tag(r, "Result"))
     }
+
+    /** Soundbar settings such as SurroundLevel or SubGain; null when the speaker doesn't have them (no surrounds or sub). */
+    suspend fun getEQ(p: Player, type: String): Int? = runCatching {
+        tag(soap(p.ip, RC, "GetEQ", "InstanceID" to 0, "EQType" to type), "CurrentValue").toIntOrNull()
+    }.getOrNull()
+
+    suspend fun setEQ(p: Player, type: String, value: Int) =
+        soap(p.ip, RC, "SetEQ", "InstanceID" to 0, "EQType" to type, "DesiredValue" to value)
 
     // ---- Doing ----
 

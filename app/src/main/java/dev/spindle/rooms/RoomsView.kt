@@ -86,6 +86,7 @@ interface Actions {
     fun pauseAll()
     fun chooseTurntable(p: Player?)
     fun toggleAudiobooks()
+    fun tvLevel(r: Room, type: String, delta: Int)
     fun search()
     fun page(delta: Int)
     fun runPreset(p: Preset)
@@ -148,8 +149,10 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
     private val smallSignP = tp(26f, sans, align = Paint.Align.CENTER)
     private val volSmallP = tp(20f, semi, align = Paint.Align.CENTER)
     private val sectionP = tp(22f, heavy).apply { letterSpacing = -0.01f }
-    private val cardTitleP = tp(18f, sansBold, BODY).apply { letterSpacing = -0.01f }
-    private val cardSubP = tp(14f, sans, Color.rgb(0xE4, 0xE4, 0xE2))
+    private val cardTitleP = tp(18f, sansBold, INK).apply { letterSpacing = -0.01f }
+    private val cardSubP = tp(14f, sans, Color.rgb(0x4A, 0x4A, 0x4A))
+    private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x4A, 0x4A, 0x4A) }
+    private val glyphStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x4A, 0x4A, 0x4A); style = Paint.Style.STROKE; strokeWidth = 1.8f * d; strokeCap = Paint.Cap.ROUND }
     private val letterP = tp(24f, semi, align = Paint.Align.CENTER)
     private val tileP = tp(20f, sansBold).apply { letterSpacing = -0.01f }
     private val codeP = tp(56f, heavy, align = Paint.Align.CENTER).apply { letterSpacing = 0.15f }
@@ -171,6 +174,7 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
     private val taps = ArrayList<Pair<RectF, () -> Unit>>()
     private var downAt: Pair<Float, Float>? = null
     private var pressed: RectF? = null
+    private val pressVeil = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(0x99, 0xFF, 0xFF, 0xFF) }
 
     /** Rows per page on list screens, worked out when drawn. */
     var perPage = 8
@@ -205,7 +209,8 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
             is Screen.PresetFavorite -> presetFavorite(c)
             is Screen.Library -> library(c, room!!)
         }
-        pressed?.let { c.drawRoundRect(it, 10 * d, 10 * d, line) }
+        // While a finger is down, whatever was tapped fades: a half-white veil over its whole area.
+        pressed?.let { c.drawRoundRect(it, 16 * d, 16 * d, pressVeil) }
     }
 
     // ---- Pieces ----
@@ -359,18 +364,20 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
     private val cardShades = intArrayOf(Color.rgb(0x2A, 0x2A, 0x2A), Color.rgb(0x55, 0x55, 0x55), Color.rgb(0x3E, 0x3E, 0x3E), Color.rgb(0x6A, 0x6A, 0x6A))
 
     private fun presetCard(c: Canvas, r: RectF, p: Preset, i: Int) {
-        fill.color = cardShades[i % cardShades.size]
-        c.drawRoundRect(r, 16 * d, 16 * d, fill)
-        // Play button on the right.
-        val cx = r.right - 22 * d; val cy = r.centerY()
-        val tri = Path().apply { moveTo(cx - 6 * d, cy - 9 * d); lineTo(cx + 8 * d, cy); lineTo(cx - 6 * d, cy + 9 * d); close() }
+        c.drawRoundRect(r, 16 * d, 16 * d, plusFill)
+        // Play button on the right: a black circle with a white triangle.
+        val cx = r.right - 26 * d; val cy = r.centerY()
+        c.drawCircle(cx, cy, 16 * d, ink)
+        val tri = Path().apply { moveTo(cx - 4 * d, cy - 7 * d); lineTo(cx + 8 * d, cy); lineTo(cx - 4 * d, cy + 7 * d); close() }
         c.drawPath(tri, lightFill)
-        val textW = r.width() - 14 * d - 40 * d
+        val textW = r.width() - 14 * d - 48 * d
         c.drawText(fit(p.name, cardTitleP, textW), r.left + 14 * d, r.top + 34 * d, cardTitleP)
         // Leading speaker (+ how many more) and its start volume.
-        val lead = m.players.firstOrNull { it.uuid == p.speakers.firstOrNull() }
-        val more = p.speakers.size - 1
-        val vol = p.volumes[p.speakers.firstOrNull()] ?: 0
+        // Speakers that are gone (unplugged, or bonded into another room) are left out.
+        val here = p.speakers.filter { id -> m.players.any { it.uuid == id } }
+        val lead = m.players.firstOrNull { it.uuid == here.firstOrNull() }
+        val more = here.size - 1
+        val vol = p.volumes[here.firstOrNull()] ?: 0
         val volLabel = "$vol"
         val volW = cardSubP.measureText(volLabel) + 22 * d
         val where = (lead?.name ?: "Speaker missing") + if (more > 0) " +$more" else ""
@@ -412,8 +419,8 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
             moveTo(x, cy - 3 * d); lineTo(x + 3 * d, cy - 3 * d); lineTo(x + 7 * d, cy - 7 * d)
             lineTo(x + 7 * d, cy + 7 * d); lineTo(x + 3 * d, cy + 3 * d); lineTo(x, cy + 3 * d); close()
         }
-        c.drawPath(body, lightFill)
-        c.drawArc(RectF(x + 5 * d, cy - 5 * d, x + 13 * d, cy + 5 * d), -55f, 110f, false, lightStroke)
+        c.drawPath(body, glyphFill)
+        c.drawArc(RectF(x + 5 * d, cy - 5 * d, x + 13 * d, cy + 5 * d), -55f, 110f, false, glyphStroke)
     }
 
     private fun presetEdit(c: Canvas, index: Int) {
@@ -542,7 +549,8 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         val contentTop = y
         // Height of what scrolls: speaker rows (when grouped) plus the option rows.
         val optionCount = 3 + (if (m.turntablePlayer() != null) 1 else 0)
-        val contentH = (if (grouped) 28 * d + r.members.size * 56 * d else 12 * d) + optionCount * 64 * d + 8 * d
+        val tvRows = listOfNotNull(s.surround?.let { Triple("Surrounds", "SurroundLevel", it) }, s.sub?.let { Triple("Sub", "SubGain", it) })
+        val contentH = (if (grouped) 28 * d + r.members.size * 56 * d else 12 * d) + (if (tvRows.isEmpty()) 0f else 28 * d + tvRows.size * 56 * d) + optionCount * 64 * d + 8 * d
         val max = (contentH - (area.bottom - contentTop)).coerceAtLeast(0f)
         val off = (m.scrolls[skey] ?: 0f).coerceIn(0f, max)
         m.scrolls[skey] = off
@@ -573,6 +581,23 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
             }
             y += 6 * d
         } else y += 12 * d
+        // Soundbar: how loud the surrounds and the sub are, relative to the front.
+        if (tvRows.isNotEmpty()) {
+            c.drawText("SURROUNDS & SUB", pad, y + 14 * d, capsP)
+            y += 22 * d
+            val small = 44 * d
+            for ((label, type, v) in tvRows) {
+                val box = RectF(pad, y, width - pad, y + 56 * d)
+                val right = box.right
+                val volW = small * 2 + 56 * d
+                c.drawText(label, pad, box.centerY() + 8 * d, rowP)
+                button(c, RectF(right - small, box.centerY() - small / 2, right, box.centerY() + small / 2), "+", p = smallSignP) { act.tvLevel(r, type, 1) }
+                c.drawText(if (v > 0) "+$v" else if (v < 0) "−${-v}" else "0", right - small - 28 * d, box.centerY() + 8 * d, volSmallP)
+                button(c, RectF(right - volW, box.centerY() - small / 2, right - volW + small, box.centerY() + small / 2), "−", p = smallSignP) { act.tvLevel(r, type, -1) }
+                y += 56 * d
+            }
+            y += 6 * d
+        }
         // Rows
         val rows = buildList {
             add("Sonos favorites" to { act.open(Screen.Favorites(r.coordinator.uuid)) })
@@ -792,7 +817,7 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
             MotionEvent.ACTION_DOWN -> {
                 downAt = e.x to e.y; lastY = e.y; dragging = false
                 // Outline the button under the finger so the press shows even on slow e-ink.
-                pressed = taps.lastOrNull { it.first.contains(e.x, e.y) }?.first?.let { RectF(it).apply { inset(-3 * d, -3 * d) } }
+                pressed = taps.lastOrNull { it.first.contains(e.x, e.y) }?.first?.let { RectF(it) }
                 if (pressed != null) invalidate()
             }
             MotionEvent.ACTION_MOVE -> {

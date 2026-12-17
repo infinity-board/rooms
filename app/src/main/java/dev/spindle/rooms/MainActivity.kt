@@ -60,6 +60,7 @@ class MainActivity : Activity(), Actions {
         m.turntable = prefs.getString("turntable", null)
         m.showAudiobooks = prefs.getBoolean("audiobooks", false)
         m.presets = Preset.listFromJson(prefs.getString("presets", null))
+        importPreset(intent)
         view = RoomsView(this, m, this)
         // Keep clear of the status bar (Android 15 draws apps edge to edge).
         val frame = android.widget.FrameLayout(this).apply {
@@ -226,6 +227,17 @@ class MainActivity : Activity(), Actions {
                     m.states = m.states + (r.coordinator.uuid to m.stateOf(r).copy(speakerVolumes = each)); redraw()
                 }
             } catch (e: Exception) { m.note = "Volume didn't work: ${e.message}"; redraw() }
+        }
+    }
+
+    override fun tvLevel(r: Room, type: String, delta: Int) {
+        val st = m.stateOf(r)
+        val bar = r.members.firstOrNull { it.uuid == st.homeTheater } ?: return
+        val now = ((if (type == "SubGain") st.sub else st.surround) ?: 0) + delta
+        if (now !in -15..15) return
+        m.states = m.states + (r.coordinator.uuid to if (type == "SubGain") st.copy(sub = now) else st.copy(surround = now)); redraw()
+        scope.launch {
+            try { Sonos.setEQ(bar, type, now) } catch (e: Exception) { m.note = "Didn't work: ${e.message}"; redraw() }
         }
     }
 
@@ -453,6 +465,25 @@ class MainActivity : Activity(), Actions {
 
     // ---- Presets ----
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (importPreset(intent)) redraw(force = true)
+    }
+
+    /**
+     * Adds a preset handed over with adb, e.g. to set one up from a computer:
+     * `adb shell am start -n dev.spindle.rooms/.MainActivity --es presetB64 <base64 of the preset JSON>`.
+     * A preset with the same name is replaced.
+     */
+    private fun importPreset(intent: android.content.Intent?): Boolean {
+        val b64 = intent?.getStringExtra("presetB64") ?: return false
+        intent.removeExtra("presetB64")
+        val p = runCatching { Preset.fromJson(org.json.JSONObject(String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT)))) }.getOrNull() ?: return false
+        m.presets = m.presets.filter { it.name != p.name } + p
+        savePresets()
+        return true
+    }
+
     private fun savePresets() { prefs.edit().putString("presets", Preset.listToJson(m.presets)).apply() }
 
     override fun runPreset(p: Preset) {
@@ -473,7 +504,9 @@ class MainActivity : Activity(), Actions {
         val p = m.presets.getOrNull(index)
         m.draftFavorite = p?.favorite
         m.draftName = p?.name ?: ""
-        m.draftVolumes = LinkedHashMap(p?.volumes ?: emptyMap())
+        // Drop speakers that no longer exist, so the editor and the saved preset match what's on the network.
+        val known = m.players.map { it.uuid }.toSet()
+        m.draftVolumes = LinkedHashMap((p?.volumes ?: emptyMap()).filterKeys { known.isEmpty() || it in known })
         open(Screen.PresetEdit(if (p == null) -1 else index))
     }
 
