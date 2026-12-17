@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original icon: a little house with a speaker grille -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M0,0h108v108h-108z"/>
+    <path android:fillColor="#000000" android:pathData="M54,16L90,46h-8v44h-56v-44h-8z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M54,52a14,14 0,1 1,0 28a14,14 0,1 1,0 -28z"/>
+    <path android:fillColor="#000000" android:pathData="M54,60a6,6 0,1 1,0 12a6,6 0,1 1,0 -12z"/>
+</vector>
