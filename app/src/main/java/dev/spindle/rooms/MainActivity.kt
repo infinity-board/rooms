@@ -43,7 +43,7 @@ class MainActivity : Activity(), Actions {
             delay(350)
             redraw(force = true)
             val found = runCatching { plex.search(q) }.getOrElse { emptyList() }
-            m.searchResults = found.map { t ->
+            m.searchResults = found.filter { !picking || it.type == "artist" || it.type == "album" }.map { t ->
                 when (t.type) {
                     "artist" -> Model.Entry(t.title, "Artist", arrow = true) { artist(player, t) }
                     "album" -> Model.Entry(t.title, "Album · ${t.subtitle}", arrow = true) { album(player, t) }
@@ -172,12 +172,13 @@ class MainActivity : Activity(), Actions {
 
     override fun open(s: Screen) {
         m.screen = s; m.page = 0; m.note = null; m.edited = false; m.scrolls.clear()
+        if (s !is Screen.Library) m.pickingPreset = null
         // Re-read favorites every time the list opens, so edits made in the Sonos app show up straight away.
         if (s is Screen.Favorites || s is Screen.PresetFavorite) scope.launch {
             val ip = (s as? Screen.Favorites)?.let { m.roomOf(it.player)?.coordinator?.ip } ?: m.players.firstOrNull()?.ip
             if (s is Screen.PresetFavorite) {
                 val tvs = m.players.map { p -> async { p.takeIf { Sonos.isHomeTheater(it) } } }.awaitAll().filterNotNull()
-                m.sources = tvs.map { Sonos.tvSource(it) } + listOfNotNull(m.turntablePlayer()?.let { Sonos.lineInSource(it) })
+                m.sources = tvs.map { Sonos.tvSource(it) } + listOfNotNull(m.turntablePlayer()?.let { Sonos.lineInSource(it) }) + Sonos.plexBrowse
             }
             m.favorites = runCatching { Sonos.favorites(ip!!) }.getOrElse { m.note = "Couldn't load Sonos favorites"; emptyList() }
             redraw()
@@ -198,7 +199,7 @@ class MainActivity : Activity(), Actions {
             is Screen.Favorites -> Screen.RoomPage(s.player)
             is Screen.Group -> Screen.RoomPage(s.player)
             is Screen.PresetFavorite -> Screen.PresetEdit(s.index)
-            is Screen.Library -> Screen.RoomPage(s.player)
+            is Screen.Library -> m.pickingPreset?.let { Screen.PresetFavorite(it) } ?: Screen.RoomPage(s.player)
             else -> Screen.Home
         })
     }
@@ -418,15 +419,22 @@ class MainActivity : Activity(), Actions {
         field.requestFocus()
     }
 
+    private val picking get() = m.pickingPreset != null
+    private fun pickPlex(kind: String, item: PlexItem) = pickPresetFavorite(Sonos.plexSource(kind, item.ratingKey, item.title))
+
     private fun artist(player: String, a: PlexItem) = push(a.title) {
+        if (picking) return@push listOf(Model.Entry("Use all songs by ${a.title}", play = true) { pickPlex("artist", a) }) +
+            plex.children(a.ratingKey).map { al -> Model.Entry(al.title, arrow = true) { album(player, al) } }
         listOf(Model.Entry("Play all songs", play = true) { scope.launch { runCatching { plex.artistTracks(a.ratingKey) }.onSuccess { playItems(player, a.title, it.filter { t -> t.partKey != null }, 0) } } }) +
             plex.children(a.ratingKey).map { al -> Model.Entry(al.title, arrow = true) { album(player, al) } }
     }
 
-    private fun album(player: String, a: PlexItem) = tracks(player, a.title) { plex.children(a.ratingKey) }
+    private fun album(player: String, a: PlexItem) = tracks(player, a.title, a) { plex.children(a.ratingKey) }
 
-    private fun tracks(player: String, title: String, load: suspend () -> List<PlexItem>) = push(title) {
+    private fun tracks(player: String, title: String, albumItem: PlexItem? = null, load: suspend () -> List<PlexItem>) = push(title) {
         val list = load().filter { it.partKey != null }
+        if (picking && albumItem != null) return@push listOf(Model.Entry("Use this album", "${list.size} songs", play = true) { pickPlex("album", albumItem) }) +
+            list.map { t -> Model.Entry(t.title, t.subtitle) { pickPlex("album", albumItem) } }
         listOf(Model.Entry("Play all", "${list.size} songs", play = true) { playItems(player, title, list, 0) }) +
             list.mapIndexed { i, t -> Model.Entry(t.title, t.subtitle, play = true) { playItems(player, title, list, i) } }
     }
@@ -449,7 +457,16 @@ class MainActivity : Activity(), Actions {
 
     override fun runPreset(p: Preset) {
         m.note = "Starting ${p.name}…"; redraw(force = true)
-        run(p.name) { Sonos.runPreset(p, m.rooms) }
+        if (p.favorite.kind != "plex") { run(p.name) { Sonos.runPreset(p, m.rooms) }; return }
+        run(p.name) {
+            if (!plex.isReady) throw Sonos.SonosError("sign in to Plex first (room page > Plex library)")
+            val key = p.favorite.uri.substringAfter(":")
+            val items = (if (p.favorite.uri.startsWith("plex-artist:")) plex.artistTracks(key) else plex.children(key)).filter { it.partKey != null }.take(300)
+            val payload = items.mapNotNull { t -> plex.streamUrl(t)?.let { u -> u to plex.didl(t, u) } }
+            if (payload.isEmpty()) throw Sonos.SonosError("nothing to play from Plex")
+            val room = Sonos.runPreset(p, m.rooms, play = false)
+            Sonos.playTracks(room, payload, 0)
+        }
     }
 
     override fun editPreset(index: Int) {
@@ -461,6 +478,14 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun pickPresetFavorite(f: Favorite) {
+        if (f.kind == "plexbrowse") {
+            val idx = (m.screen as? Screen.PresetFavorite)?.index ?: -1
+            val player = m.draftVolumes.keys.firstOrNull { id -> m.players.any { it.uuid == id } } ?: m.players.firstOrNull()?.uuid ?: return
+            open(Screen.Library(player))
+            m.pickingPreset = idx
+            redraw(force = true)
+            return
+        }
         // Keep a name the user typed; otherwise follow the favorite's title.
         if (m.draftName.isEmpty() || m.draftName == m.draftFavorite?.title) m.draftName = f.title
         m.draftFavorite = f
@@ -471,7 +496,9 @@ class MainActivity : Activity(), Actions {
             val rest = m.draftVolumes.filterKeys { it != tv }
             m.draftVolumes = LinkedHashMap<String, Int>().apply { put(tv, vol); putAll(rest) }
         }
-        open(Screen.PresetEdit((m.screen as? Screen.PresetFavorite)?.index ?: -1))
+        val idx = m.pickingPreset ?: (m.screen as? Screen.PresetFavorite)?.index ?: -1
+        m.browse.clear()
+        open(Screen.PresetEdit(idx))
     }
 
     override fun toggleDraftSpeaker(p: Player) {

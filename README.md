@@ -5,7 +5,7 @@ A calm Sonos remote for Android e-ink devices (built for the BOOX Palma 3, but i
 - **Rooms at a glance:** what's playing in each room, its volume, and Pause all
 - **Room page:** play/pause, skip, and group volume. In a group, each speaker gets its own volume and a ⊗ to drop it from the group. The player stays fixed while the rest scrolls
 - **Sonos favorites:** play any favorite in any room. The list is re-read every time you open it
-- **Presets:** something to play, a set of speakers and a start volume for each, all started with one tap. Tap a card to edit it, or ▶ to run it. A preset can play a Sonos favorite, a soundbar's TV sound (for example "Movie night": the soundbar plus the back speakers), or the record player
+- **Presets:** something to play, a set of speakers and a start volume for each, all started with one tap. Tap a card to edit it, or ▶ to run it. A preset can play a Sonos favorite, a Plex album or artist, a soundbar's TV sound (for example "Movie night": the soundbar plus the back speakers), or the record player
 - **Group with other rooms:** tick speakers in or out, then press Done
 - **Record player:** if a speaker has a line-in turntable, "Play the record player" streams it to any room
 - **Plex library (optional):** sign in to Plex, then search or browse Artists and Albums. Tracks are queued on the Sonos speakers, which stream straight from your Plex server

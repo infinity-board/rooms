@@ -67,6 +67,8 @@ class Model {
     var showAudiobooks = false
     /** TV inputs and record player shown above the favorites when choosing what a preset plays. */
     var sources: List<Favorite> = emptyList()
+    /** Set while the Plex library is open to pick something for a preset (the preset's index, -1 = new). */
+    var pickingPreset: Int? = null
     fun turntablePlayer() = if (turntable == NO_TURNTABLE) null else players.firstOrNull { it.uuid == turntable }
         ?: players.firstOrNull { p -> listOf("platten", "turntable", "record", "vinyl").any { p.name.contains(it, true) } }
 }
@@ -473,6 +475,7 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         if (all.isEmpty()) { centered(c, "No Sonos Favorites yet.\nAdd some in the Sonos app."); return }
         list(c, all, headerH + 8 * d, height - 16 * d, { cv, f, box ->
             cv.drawText(fit(f.title, rowP, box.width() - 30 * d), box.left, box.centerY() + 8 * d, rowP)
+            if (f.kind == "plexbrowse") chevron(cv, box)
         }) { act.pickPresetFavorite(it) }
     }
 
@@ -607,7 +610,8 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
     private fun library(c: Canvas, r: Room) {
         val lv = m.browse.lastOrNull() ?: Model.Level("Plex").also { m.browse += it }
         header(c, lv.title, back = true)
-        c.drawText(fit("Plays in ${r.name}", softP, width - 2 * pad), pad, headerH + 28 * d, softP)
+        val hint = if (m.pickingPreset != null) "Pick an album or artist for the preset" else "Plays in ${r.name}"
+        c.drawText(fit(hint, softP, width - 2 * pad), pad, headerH + 28 * d, softP)
         lv.big?.let { code ->
             var y = headerH + 120 * d
             for (l in (lv.message ?: "").split("\n")) { c.drawText(l, width / 2f, y, centerP); y += 30 * d }

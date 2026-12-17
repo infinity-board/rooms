@@ -239,7 +239,7 @@ object Sonos {
      * Regroups the speakers as the preset says, sets each one's volume, then plays its favorite.
      * Speakers that were grouped with the leader but aren't in the preset are split off.
      */
-    suspend fun runPreset(p: Preset, rooms: List<Room>) {
+    suspend fun runPreset(p: Preset, rooms: List<Room>, play: Boolean = true): Room {
         val everyone = rooms.flatMap { it.members }.associateBy { it.uuid }
         // TV sound must be played by the soundbar itself, so it leads the group.
         val tv = p.favorite.uri.takeIf { it.startsWith("x-sonos-htastream:") }?.removePrefix("x-sonos-htastream:")?.substringBefore(":")
@@ -251,8 +251,14 @@ object Sonos {
         for (m in leadRoom.members) if (m.uuid != lead.uuid && m !in chosen) leave(m)
         for (m in chosen.drop(1)) if (leadRoom.coordinator.uuid != lead.uuid || m !in leadRoom.members) join(m, Room(lead.uuid, lead, listOf(lead)))
         for (m in chosen) runCatching { setVolume(m, p.volumes[m.uuid] ?: 20) }
-        playFavorite(Room(lead.uuid, lead, chosen), p.favorite)
+        val room = Room(lead.uuid, lead, chosen)
+        if (play) playFavorite(room, p.favorite)
+        return room
     }
+
+    /** A Plex album or artist for a preset; the tracks are looked up when the preset runs. */
+    fun plexSource(kind: String, key: String, title: String) = Favorite(title, "plex-$kind:$key", "", "plex")
+    val plexBrowse = Favorite("Plex library…", "plex-browse:", "", "plexbrowse")
 
     /** Things a preset can play that aren't Sonos favorites: a soundbar's TV input or a speaker's line-in. */
     fun tvSource(p: Player) = Favorite("TV sound · ${p.name}", "x-sonos-htastream:${p.uuid}:spdif", "", "tv")

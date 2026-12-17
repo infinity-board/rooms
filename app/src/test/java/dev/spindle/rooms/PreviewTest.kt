@@ -75,8 +75,13 @@ class PreviewTest {
         render("4b-group-edited") { screen = Screen.Group("B"); edited = true }
         render("5-settings") { screen = Screen.Settings }
         render("7-preset-edit") { screen = Screen.PresetEdit(0); draftFavorite = presets[0].favorite; draftName = "Saturday morning"; draftVolumes = LinkedHashMap(presets[0].volumes) }
-        render("7b-preset-source") { screen = Screen.PresetFavorite(0); sources = listOf(Sonos.tvSource(bar), Sonos.lineInSource(five)) }
+        render("7b-preset-source") { screen = Screen.PresetFavorite(0); sources = listOf(Sonos.tvSource(bar), Sonos.lineInSource(five), Sonos.plexBrowse) }
         render("7c-preset-tv") { screen = Screen.PresetEdit(-1); draftFavorite = Sonos.tvSource(bar); draftName = "Movie night"; draftVolumes = linkedMapOf("S" to 25, "B" to 20) }
+        render("7d-preset-plex") {
+            screen = Screen.Library("K"); pickingPreset = -1
+            browse += Model.Level("Hot Buttered Soul", listOf(Model.Entry("Use this album", "4 songs", play = true) {}) +
+                listOf("Walk On By", "Hyperbolicsyllabicsesquedalymistic", "One Woman", "By the Time I Get to Phoenix").map { Model.Entry(it, "Isaac Hayes") {} })
+        }
         render("8-home-no-presets") { presets = emptyList() }
         render("9-room-grouped") {
             rooms = listOf(Room("1", kueche, listOf(kueche, buero)), Room("4", five, listOf(five)), Room("3", back, listOf(back, bar)))
