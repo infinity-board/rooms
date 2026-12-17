@@ -57,6 +57,7 @@ class MainActivity : Activity(), Actions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Link.clear(this) // the old "keep linked" mode is gone: hand-offs are one-off now
         m.turntable = prefs.getString("turntable", null)
         m.showAudiobooks = prefs.getBoolean("audiobooks", false)
         m.presets = Preset.listFromJson(prefs.getString("presets", null))
@@ -102,9 +103,16 @@ class MainActivity : Activity(), Actions {
         poll = scope.launch {
             while (isActive) { refresh(); delay(15_000) }
         }
+        phoneTick = scope.launch {
+            while (isActive) {
+                delay(5_000)
+                if (m.screen == Screen.Home) { readPhone(); redraw() }
+            }
+        }
     }
 
-    override fun onPause() { poll?.cancel(); super.onPause() }
+    private var phoneTick: Job? = null
+    override fun onPause() { poll?.cancel(); phoneTick?.cancel(); super.onPause() }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 
     // ---- Data ----
@@ -136,6 +144,7 @@ class MainActivity : Activity(), Actions {
             val everyone = rooms.flatMap { it.members }
             val states = rooms.map { r -> scope.async { r.coordinator.uuid to runCatching { Sonos.state(r, everyone) }.getOrDefault(RoomState()) } }.awaitAll().toMap()
             m.rooms = rooms; m.states = states; m.status = null
+            readPhone()
         } catch (e: Exception) {
             if (m.rooms.isEmpty()) m.status = "Couldn't reach the speakers.\n${e.message ?: ""}".trim()
         }
@@ -155,7 +164,7 @@ class MainActivity : Activity(), Actions {
                 if (!show) hideKeyboard(searchField)
             }
         }
-        val snapshot = listOf(m.rooms, m.states, m.status, m.note, m.screen, m.page, m.favorites, m.turntable, m.showAudiobooks, m.presets, m.draftName, m.searchText, m.searchResults)
+        val snapshot = listOf(m.rooms, m.states, m.status, m.note, m.screen, m.page, m.favorites, m.turntable, m.showAudiobooks, m.presets, m.phone?.copy(positionMs = (m.phone?.positionMs ?: 0) / 5000, art = null), m.handoff?.copy(art = null), m.linked, m.phoneAccess, m.moveTo.toList(), m.draftName, m.searchText, m.searchResults)
         if (force || snapshot != lastDrawn) { lastDrawn = snapshot; view.invalidate() }
     }
 
@@ -174,6 +183,8 @@ class MainActivity : Activity(), Actions {
     override fun open(s: Screen) {
         m.screen = s; m.page = 0; m.note = null; m.edited = false; m.scrolls.clear()
         if (s !is Screen.Library) m.pickingPreset = null
+        if (s is Screen.Group) { m.groupDraft.clear(); m.roomOf(s.player)?.let { r -> m.groupDraft.addAll(r.members.map { it.uuid }) } }
+        if (s is Screen.MovePhone) { m.moveTo.clear(); m.moveTo.addAll(prefs.getString("lastMove", "")!!.split(",").filter { id -> id.isNotBlank() && m.players.any { p -> p.uuid == id } }); readPhone() }
         // Re-read favorites every time the list opens, so edits made in the Sonos app show up straight away.
         if (s is Screen.Favorites || s is Screen.PresetFavorite) scope.launch {
             val ip = (s as? Screen.Favorites)?.let { m.roomOf(it.player)?.coordinator?.ip } ?: m.players.firstOrNull()?.ip
@@ -228,6 +239,90 @@ class MainActivity : Activity(), Actions {
                 }
             } catch (e: Exception) { m.note = "Volume didn't work: ${e.message}"; redraw() }
         }
+    }
+
+    private val prefetching = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun readPhone() {
+        m.phoneAccess = PhoneMusic.hasAccess(this)
+        m.phone = PhoneMusic.current(this)?.takeUnless { moving }
+        // Look the song up ahead of time, so tapping Play on Sonos goes straight to the speakers.
+        m.phone?.takeIf { it.playing && it.app == PhoneMusic.APPLE_MUSIC }?.let { t -> scope.launch { PhoneMusic.prefetch(t) } }
+        m.phone?.takeIf { it.playing && PhoneMusic.isPlexApp(it.app) && plex.isReady }?.let { t -> if (prefetching.add(t.title)) scope.launch { runCatching { Link.plexLookup(plex, t) }; prefetching.remove(t.title) } }
+        // Playing on the phone again ends the hand-off to Sonos (unless linked: then it's on its way to Sonos).
+        if (m.phone?.playing == true && !Link.isOn(this)) m.handoff = null
+        if (!Link.isOn(this) && m.handoff != null && m.phone?.playing == true) m.handoff = null
+        m.linked = Link.isOn(this)
+        // Linked from an earlier session: show the speakers' card again.
+    }
+
+    override fun unlink() {
+        Link.clear(this); m.linked = false; m.handoff = null
+        open(Screen.Home)
+    }
+
+    override fun openApp(pkg: String) {
+        packageManager.getLaunchIntentForPackage(pkg)?.let { runCatching { startActivity(it) } }
+    }
+
+    private var apple: Sonos.AppleAccount? = null
+
+    override fun playPausePhone() {
+        val p = m.phone
+        if (p?.playing == true) {
+            // Make sure it really stops (some players ignore one request); the card then shows the room again.
+            m.phone = p.copy(playing = false); redraw(force = true)
+            scope.launch { PhoneMusic.ensurePaused(this@MainActivity, p.app); readPhone(); redraw(force = true) }
+            return
+        }
+        PhoneMusic.playPausePhone(this)
+        scope.launch { delay(400); readPhone(); redraw(force = true) }
+    }
+
+    override fun backToPhone(r: Room) {
+        val h = m.handoff ?: return
+        val st = m.stateOf(r)
+        Link.clear(this); m.linked = false; m.handoff = null
+        m.note = "Back to ${PhoneMusic.appName(h.app)}…"; open(Screen.Home)
+        scope.launch {
+            runCatching { Sonos.pause(r.coordinator.ip) }
+            val phone = PhoneMusic.current(this@MainActivity)?.takeIf { it.app == h.app }
+            // Same song as on Sonos: pick up at Sonos's place. Otherwise the phone carries on where it was paused.
+            val same = phone != null && PhoneMusic.cleanTitle(phone.title).equals(PhoneMusic.cleanTitle(st.title), true)
+            PhoneMusic.resumeOnPhone(this@MainActivity, h.app, if (same) st.positionMs else null)
+            delay(600); m.note = null; readPhone(); refresh()
+        }
+    }
+
+    override fun toggleMoveSpeaker(p: Player) {
+        if (!m.moveTo.remove(p.uuid)) m.moveTo += p.uuid
+        redraw(force = true)
+    }
+
+    private var moving = false
+
+    override fun movePhone() {
+        if (moving) return // one tap is enough
+        val t0 = m.phone ?: return
+        val order = m.moveTo.toList().ifEmpty { return }
+        val names = order.mapNotNull { id -> m.players.firstOrNull { it.uuid == id }?.name }.joinToString(" + ")
+        moving = true
+        prefs.edit().putString("lastMove", order.joinToString(",")).apply()
+        // Back home straight away: the strip goes, and a line says it's on its way.
+        open(Screen.Home); m.phone = null
+        m.note = "Starting “${t0.title}” on $names…"; redraw(force = true)
+        scope.launch {
+            try {
+                Link.move(this@MainActivity, t0, order, m.rooms, plex)
+                m.note = null
+            } catch (e: Exception) { m.note = "Moving to $names didn't work: ${e.message ?: "no answer"}" }
+            finally { moving = false }
+            refresh(); readPhone(); redraw(force = true)
+        }
+    }
+
+    override fun phoneAccessSettings() {
+        runCatching { startActivity(android.content.Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
     }
 
     override fun tvLevel(r: Room, type: String, delta: Int) {
@@ -298,6 +393,36 @@ class MainActivity : Activity(), Actions {
         if (m.screen is Screen.Group) m.edited = true
         redraw(force = true)
         run("Grouping") { if (removing) Sonos.leave(p) else Sonos.join(p, r) }
+    }
+
+    override fun tickGroup(p: Player) {
+        if (!m.groupDraft.remove(p.uuid)) m.groupDraft += p.uuid
+        m.edited = true
+        redraw(force = true)
+    }
+
+    override fun applyGroup(r: Room) {
+        val want = m.groupDraft.toSet() + r.coordinator.uuid
+        val adds = m.players.filter { it.uuid in want && r.members.none { x -> x.uuid == it.uuid } }
+        val drops = r.members.filter { it.uuid !in want }
+        back()
+        if (adds.isEmpty() && drops.isEmpty()) return
+        // Show the new group straight away, then tell Sonos.
+        val all = (r.members.filter { it.uuid in want } + adds)
+        m.rooms = m.rooms.mapNotNull { o ->
+            if (o.id == r.id) return@mapNotNull r.copy(members = all)
+            val left = o.members.filter { x -> adds.none { it.uuid == x.uuid } }
+            when {
+                left.isEmpty() -> null
+                left.size == o.members.size -> o
+                else -> o.copy(coordinator = if (adds.any { it.uuid == o.coordinator.uuid }) left.first() else o.coordinator, members = left)
+            }
+        } + drops.map { Room(it.uuid, it, listOf(it)) }
+        redraw(force = true)
+        run("Grouping") {
+            for (p in drops) Sonos.leave(p)
+            for (p in adds) Sonos.join(p, r)
+        }
     }
 
     override fun pauseAll() = run("Pause all") {

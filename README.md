@@ -10,6 +10,7 @@ A calm Sonos remote for Android e-ink devices (built for the BOOX Palma 3, but i
 - **Group with other rooms:** tick speakers in or out, then press Done
 - **Record player:** if a speaker has a line-in turntable, "Play the record player" streams it to any room
 - **Plex library (optional):** sign in to Plex, then search or browse Artists and Albums. Tracks are queued on the Sonos speakers, which stream straight from your Plex server
+- **Play on Sonos:** while Apple Music, Plexamp or Spindle is playing on the phone, a slim strip appears above the bottom buttons. Tap it, tick the speakers, and the song carries on there from the same spot, with the rest of its album queued after it. The phone pauses and the strip goes away. Rooms looks the song up while the strip is showing, so the hand-off takes about two seconds
 - **E-ink friendly:** pure white, black and greys, no animations, and it only redraws when something changes. Whatever you tap fades while your finger is on it
 
 ## Screenshots
@@ -22,9 +23,9 @@ A calm Sonos remote for Android e-ink devices (built for the BOOX Palma 3, but i
 |---|---|---|---|
 | ![Library](docs/screenshots/library-home.png) | ![Search](docs/screenshots/library-search.png) | ![Preset](docs/screenshots/preset-edit.png) | ![Source](docs/screenshots/preset-source.png) |
 
-| Group | Settings |
-|---|---|
-| ![Group](docs/screenshots/group-edited.png) | ![Settings](docs/screenshots/settings.png) |
+| Group | Settings | Phone playing | Play on Sonos |
+|---|---|---|---|
+| ![Group](docs/screenshots/group-edited.png) | ![Settings](docs/screenshots/settings.png) | ![Phone](docs/screenshots/home-phone.png) | ![Move](docs/screenshots/move-phone.png) |
 
 These are rendered from sample data at the Palma 3's resolution (824 x 1648). To regenerate them, run `./gradlew testReleaseUnitTest`; the images land in `app/build/previews`.
 
@@ -32,6 +33,7 @@ These are rendered from sample data at the Palma 3's resolution (824 x 1648). To
 
 - **Record player is plugged into:** choose the speaker with the turntable on its line-in, or "No record player" to hide that option. If you haven't chosen yet, Rooms guesses from speaker names containing "record", "turntable", "vinyl" or "platten"
 - **Show Plex audiobooks:** off by default, so Plex libraries with "audiobook" in their name stay out of the music lists
+- **Apple Music on this phone:** tap Allow to give Rooms notification access, which is how Android lets an app see what other apps are playing. Over adb: `adb shell cmd notification allow_listener dev.spindle.rooms/dev.spindle.rooms.NowPlayingListener`
 - **Search for speakers again**
 
 ## How it works
@@ -39,6 +41,8 @@ These are rendered from sample data at the Palma 3's resolution (824 x 1648). To
 Rooms finds speakers with SSDP and falls back to scanning the local /24 network. It controls them over the speakers' local UPnP/SOAP API on port 1400 (AVTransport, RenderingControl, GroupRenderingControl, ContentDirectory and ZoneGroupTopology). This API isn't official. It works on Sonos S2 today, but a Sonos firmware update could change it.
 
 Presets live only on the phone. Rooms can't read the presets from the Sonos app, because the speakers don't expose them.
+
+For "Play on Sonos", Rooms reads the song from the phone's media session. For Apple Music it finds the song in Apple's public catalog search (the German store first, then the phone's country, then the US) and plays it with the Apple Music account already added to Sonos. Play any Apple Music song on Sonos once from the Sonos app so Rooms can find that account. For Plexamp and Spindle it finds the song on your Plex server. An individual Apple Music plan only streams to one device at a time, which is why the phone pauses as soon as you tap.
 
 For Plex, Rooms shows a 4-letter code: enter it at https://plex.tv/link. Rooms then lists the servers your account can reach, including ones shared with you.
 

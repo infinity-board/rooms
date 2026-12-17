@@ -49,7 +49,7 @@ class PreviewTest {
         override fun playFavorite(r: Room, f: Favorite) {}; override fun turntable(r: Room) {}
         override fun toggleMember(r: Room, p: Player) {}; override fun pauseAll() {}
         override fun chooseTurntable(p: Player?) {}; override fun search() {}; override fun page(delta: Int) {}
-        override fun toggleAudiobooks() {}; override fun tvLevel(r: Room, type: String, delta: Int) {}
+        override fun toggleAudiobooks() {}; override fun tvLevel(r: Room, type: String, delta: Int) {}; override fun movePhone() {}; override fun playPausePhone() {}; override fun backToPhone(r: Room) {}; override fun tickGroup(p: Player) {}; override fun applyGroup(r: Room) {}; override fun openApp(pkg: String) {}; override fun unlink() {}; override fun toggleMoveSpeaker(p: Player) {}; override fun phoneAccessSettings() {}
         override fun runPreset(p: Preset) {}; override fun editPreset(index: Int) {}; override fun pickPresetFavorite(f: Favorite) {}
         override fun toggleDraftSpeaker(p: Player) {}; override fun draftVolume(p: Player, delta: Int) {}
         override fun savePreset() {}; override fun renamePreset() {}; override fun deletePreset() {}
@@ -71,8 +71,8 @@ class PreviewTest {
         render("1-home") {}
         render("2-room") { screen = Screen.RoomPage("K") }
         render("3-favorites") { screen = Screen.Favorites("K") }
-        render("4-group") { screen = Screen.Group("B") }
-        render("4b-group-edited") { screen = Screen.Group("B"); edited = true }
+        render("4-group") { screen = Screen.Group("B"); groupDraft.clear(); roomOf("B")?.members?.forEach { groupDraft += it.uuid } }
+        render("4b-group-edited") { screen = Screen.Group("B"); edited = true; groupDraft.clear(); roomOf("B")?.members?.forEach { groupDraft += it.uuid } }
         render("5-settings") { screen = Screen.Settings }
         render("7-preset-edit") { screen = Screen.PresetEdit(0); draftFavorite = presets[0].favorite; draftName = "Saturday morning"; draftVolumes = LinkedHashMap(presets[0].volumes) }
         render("7b-preset-source") { screen = Screen.PresetFavorite(0); sources = listOf(Sonos.tvSource(bar), Sonos.lineInSource(five), Sonos.plexBrowse) }
@@ -85,6 +85,8 @@ class PreviewTest {
         render("8b-home-missing-speaker") {
             presets = listOf(Preset("Old movie night", favorites!!.first(), linkedMapOf("GONE" to 30, "S" to 25)), Preset("Gone", favorites!!.first(), linkedMapOf("GONE" to 30)))
         }
+        render("1b-home-phone") { phone = PhoneTrack(PhoneMusic.APPLE_MUSIC, "Walk On By", "Isaac Hayes", "Hot Buttered Soul", 191000, true, 720000) }
+        render("1c-move-phone") { phone = PhoneTrack("x", "Walk On By", "Isaac Hayes", "Hot Buttered Soul", 60000, true); screen = Screen.MovePhone; moveTo += "K"; moveTo += "O" }
         render("8-home-no-presets") { presets = emptyList() }
         render("9-room-grouped") {
             rooms = listOf(Room("1", kueche, listOf(kueche, buero)), Room("4", five, listOf(five)), Room("3", back, listOf(back, bar)))

@@ -10,8 +10,8 @@ android {
         applicationId = "dev.spindle.rooms"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.31"
+        versionCode = 44
+        versionName = "0.44"
     }
     buildTypes {
         release {

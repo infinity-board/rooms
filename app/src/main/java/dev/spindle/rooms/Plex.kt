@@ -26,6 +26,7 @@ data class PlexItem(
     val durationMs: Long = 0,
     val index: Int = 0,
     val container: String = "",
+    val parentKey: String = "",
 )
 
 data class PlexServer(val name: String, val token: String, val uris: List<String>, val owned: Boolean)
@@ -182,6 +183,7 @@ class Plex(context: Context) {
             durationMs = m.optLong("duration"),
             index = m.optInt("index"),
             container = m.optJSONArray("Media")?.optJSONObject(0)?.optString("container") ?: "",
+            parentKey = m.optString("parentRatingKey"),
         )
     }
 

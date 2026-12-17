@@ -23,6 +23,8 @@ sealed class Screen {
     data class Favorites(val player: String) : Screen()
     data class Group(val player: String) : Screen()
     object Settings : Screen()
+    /** Pick the speakers that should take over what the phone is playing. */
+    object MovePhone : Screen()
     /** Editing a preset: [index] into the saved list, or -1 for a new one. */
     data class PresetEdit(val index: Int) : Screen()
     data class PresetFavorite(val index: Int) : Screen()
@@ -46,6 +48,8 @@ class Model {
     var note: String? = null
     /** Set once speakers were ticked or unticked on the Group screen, to show Done. */
     var edited = false
+    /** Group screen: the speakers ticked so far (applied only when Done is tapped). */
+    val groupDraft = mutableSetOf<String>()
     var turntable: String? = null // uuid of the speaker the record player is plugged into
     var presets: List<Preset> = emptyList()
     /** The preset being made or changed; volumes keep the order speakers were ticked in. */
@@ -69,6 +73,20 @@ class Model {
     var sources: List<Favorite> = emptyList()
     /** Set while the Plex library is open to pick something for a preset (the preset's index, -1 = new). */
     var pickingPreset: Int? = null
+    /** Apple Music playing (or paused) on this phone, and whether Rooms may look at it. */
+    var phone: PhoneTrack? = null
+    var phoneAccess = false
+    /** Speakers ticked on the Move screen, in the order they were ticked (the first leads). */
+    val moveTo = LinkedHashSet<String>()
+    /** Set after the phone's song was moved to Sonos: the card then follows that room until the phone plays again. */
+    data class Handoff(val app: String, val lead: String, val title: String, val art: android.graphics.Bitmap?)
+    var handoff: Handoff? = null
+    /** New songs from the phone follow to the linked speakers. */
+    var linked = false
+
+    /** What the player card shows: the phone's song, or (after a move) what that room is playing. */
+    /** The strip on home: only while the phone plays something Rooms can hand to Sonos. */
+    fun cardTrack(): Pair<PhoneTrack, Room?>? = phone?.takeIf { it.playing && it.movable }?.let { it to null }
     fun turntablePlayer() = if (turntable == NO_TURNTABLE) null else players.firstOrNull { it.uuid == turntable }
         ?: players.firstOrNull { p -> listOf("platten", "turntable", "record", "vinyl").any { p.name.contains(it, true) } }
 }
@@ -83,10 +101,21 @@ interface Actions {
     fun playFavorite(r: Room, f: Favorite)
     fun turntable(r: Room)
     fun toggleMember(r: Room, p: Player)
+    /** Group screen: tick or untick a speaker (nothing changes on Sonos until Done). */
+    fun tickGroup(p: Player)
+    fun applyGroup(r: Room)
     fun pauseAll()
     fun chooseTurntable(p: Player?)
     fun toggleAudiobooks()
     fun tvLevel(r: Room, type: String, delta: Int)
+    fun movePhone()
+    fun playPausePhone()
+    /** Stop on Sonos and carry on in the phone app, at Sonos's place if it's the same song. */
+    fun backToPhone(r: Room)
+    fun openApp(pkg: String)
+    fun unlink()
+    fun toggleMoveSpeaker(p: Player)
+    fun phoneAccessSettings()
     fun search()
     fun page(delta: Int)
     fun runPreset(p: Preset)
@@ -149,6 +178,13 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
     private val smallSignP = tp(26f, sans, align = Paint.Align.CENTER)
     private val volSmallP = tp(20f, semi, align = Paint.Align.CENTER)
     private val sectionP = tp(22f, heavy).apply { letterSpacing = -0.01f }
+    private val phoneTitleP = tp(17f, sansBold, INK)
+    private val pillP = tp(15f, sansBold, INK)
+    private val pillSoftP = tp(15f, sansBold, Color.rgb(0x8A, 0x8A, 0x8A))
+    private val timeP = tp(11f, sans, Color.rgb(0x4A, 0x4A, 0x4A))
+    private val softFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0xA8, 0xA8, 0xA8) }
+    private val cogP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x1E, 0x1E, 0x1E); strokeWidth = 3.2f * d; strokeCap = Paint.Cap.ROUND }
+    private val roomChipP = tp(16f, sansBold, INK).apply { textAlign = Paint.Align.CENTER }
     private val cardTitleP = tp(18f, sansBold, INK).apply { letterSpacing = -0.01f }
     private val cardSubP = tp(14f, sans, Color.rgb(0x4A, 0x4A, 0x4A))
     private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x4A, 0x4A, 0x4A) }
@@ -174,6 +210,8 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
     private val taps = ArrayList<Pair<RectF, () -> Unit>>()
     private var downAt: Pair<Float, Float>? = null
     private var pressed: RectF? = null
+    /** Height of the home screen's content last time it was drawn, for scrolling. */
+    private var homeContentH = 0f
     private val pressVeil = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(0x99, 0xFF, 0xFF, 0xFF) }
 
     /** Rows per page on list screens, worked out when drawn. */
@@ -205,6 +243,7 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
             is Screen.Favorites -> favorites(c, room!!)
             is Screen.Group -> group(c, room!!)
             Screen.Settings -> settings(c)
+            Screen.MovePhone -> movePhoneScreen(c)
             is Screen.PresetEdit -> presetEdit(c, s.index)
             is Screen.PresetFavorite -> presetFavorite(c)
             is Screen.Library -> library(c, room!!)
@@ -315,18 +354,132 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
             footerButtons(c, "Search again" to { act.search() }, "Settings" to { act.open(Screen.Settings) })
             return
         }
-        var top = headerH + 4 * d
+        // Everything between the header and the footer scrolls when it doesn't fit.
+        val panelTop = m.cardTrack()?.let { height - footerH - phonePanelH } ?: (height - footerH)
+        val area = RectF(0f, headerH, width.toFloat(), panelTop)
+        val max = (homeContentH - area.height()).coerceAtLeast(0f)
+        val off = (m.scrolls["home"] ?: 0f).coerceIn(0f, max)
+        m.scrolls["home"] = off
+        c.save(); c.clipRect(area); tapClip = area
+        val start = headerH + 4 * d - off
+        var top = start
         top = presetChips(c, top)
-        val bottom = height - footerH - 24 * d
-        val cardH = ((bottom - top) / m.rooms.size).coerceAtMost(116 * d)
+        val fitH = (panelTop - 24 * d - top) / m.rooms.size
+        val cardH = fitH.coerceIn(104 * d, 116 * d)
         m.rooms.forEachIndexed { i, r ->
             val box = RectF(pad, top + i * cardH, width - pad, top + (i + 1) * cardH)
             card(c, r, m.stateOf(r), box)
             if (i < m.rooms.size - 1) c.drawLine(pad, box.bottom, width - pad, box.bottom, hair)
             tap(box) { act.open(Screen.RoomPage(r.coordinator.uuid)) }
         }
+        c.restore(); tapClip = null
+        val total = top + m.rooms.size * cardH + 16 * d - start + 4 * d
+        if (kotlin.math.abs(total - homeContentH) > 1f) { homeContentH = total; postInvalidate() }
+        scrollKey = "home"; scrollArea = area; scrollMax = max
+        if (max > 0f) {
+            val thumbH = (area.height() * area.height() / total).coerceAtLeast(24 * d)
+            val ty = area.top + (area.height() - thumbH) * (off / max)
+            c.drawRoundRect(RectF(width - 7 * d, ty, width - 3 * d, ty + thumbH), 2 * d, 2 * d, ink)
+        }
+        homeFooter(c)
+    }
+
+    private val phonePanelH get() = 68 * d
+
+    /** Home footer: the phone's player card (when something plays on the phone), then two small grey buttons. */
+    private fun homeFooter(c: Canvas) {
+        val top = height - footerH
+        val ct = m.cardTrack()
+        m.note?.let { c.drawText(fit(it, softP, width - 2 * pad), pad, top - (if (ct != null) phonePanelH else 0f) - 10 * d, softP) }
+        ct?.let { (t, r) -> phoneCard(c, t, r, top - phonePanelH) }
         val anyPlaying = m.rooms.any { m.stateOf(it).playing }
-        footerButtons(c, (if (anyPlaying) "Pause all" else "All quiet") to { if (anyPlaying) act.pauseAll() }, "Settings" to { act.open(Screen.Settings) })
+        // Two compact grey pills with a small icon and a word, centred.
+        val h = 44 * d
+        val cy = top + footerH / 2
+        val l1 = if (anyPlaying) "Pause all" else "All quiet"
+        val l2 = "Settings"
+        val w1 = pillP.measureText(l1) + 58 * d
+        val w2 = pillP.measureText(l2) + 58 * d
+        var x = (width - w1 - w2 - 12 * d) / 2
+        val p1 = RectF(x, cy - h / 2, x + w1, cy + h / 2)
+        c.drawRoundRect(p1, h / 2, h / 2, plusFill)
+        val ix = p1.left + 24 * d
+        val barP = if (anyPlaying) ink else softFill
+        c.drawRoundRect(RectF(ix - 6 * d, cy - 7 * d, ix - 2 * d, cy + 7 * d), 1.5f * d, 1.5f * d, barP)
+        c.drawRoundRect(RectF(ix + 2 * d, cy - 7 * d, ix + 6 * d, cy + 7 * d), 1.5f * d, 1.5f * d, barP)
+        c.drawText(l1, p1.left + 40 * d, cy + 6 * d, if (anyPlaying) pillP else pillSoftP)
+        tap(p1) { if (anyPlaying) act.pauseAll() }
+        x = p1.right + 12 * d
+        val p2 = RectF(x, cy - h / 2, x + w2, cy + h / 2)
+        c.drawRoundRect(p2, h / 2, h / 2, plusFill)
+        val gx = p2.left + 24 * d
+        for (i in 0 until 8) {
+            val a = Math.toRadians(i * 45.0)
+            c.drawLine(gx + (4.5f * d * Math.cos(a)).toFloat(), cy + (4.5f * d * Math.sin(a)).toFloat(),
+                gx + (8.5f * d * Math.cos(a)).toFloat(), cy + (8.5f * d * Math.sin(a)).toFloat(), cogP)
+        }
+        c.drawCircle(gx, cy, 5.5f * d, ink); c.drawCircle(gx, cy, 2.5f * d, plusFill)
+        c.drawText(l2, p2.left + 40 * d, cy + 6 * d, pillP)
+        tap(p2) { act.open(Screen.Settings) }
+    }
+
+    private fun clock(ms: Long): String { val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
+
+    /** The phone's player, fixed above the footer; the list scrolls underneath it (with a soft shadow on top). */
+    private fun phoneCard(c: Canvas, t: PhoneTrack, @Suppress("UNUSED_PARAMETER") onRoom: Room?, top: Float) {
+        // White backing so the scrolled list doesn't show through, and a soft shadow above it.
+        c.drawRect(0f, top, width.toFloat(), height - footerH, Paint().apply { color = BODY })
+        val sh = 10 * d
+        shadowP.shader = android.graphics.LinearGradient(0f, top, 0f, top - sh, Color.argb(0x22, 0, 0, 0), Color.argb(0, 0, 0, 0), android.graphics.Shader.TileMode.CLAMP)
+        c.drawRect(0f, top - sh, width.toFloat(), top, shadowP)
+        // One slim grey strip: what the phone plays, and a black "Play on Sonos" pill.
+        val strip = RectF(pad, top + 8 * d, width - pad, top + phonePanelH - 4 * d)
+        c.drawRoundRect(strip, strip.height() / 2, strip.height() / 2, plusFill)
+        val label = "Play on Sonos"
+        val ph = strip.height() - 12 * d
+        val pw = pillP.measureText(label) + 32 * d
+        val pill = RectF(strip.right - 6 * d - pw, strip.centerY() - ph / 2, strip.right - 6 * d, strip.centerY() + ph / 2)
+        c.drawRoundRect(pill, ph / 2, ph / 2, ink)
+        val lp = Paint(pillP).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER }
+        c.drawText(label, pill.centerX(), pill.centerY() + 6 * d, lp)
+        val tx = strip.left + 20 * d
+        val tw = pill.left - 12 * d - tx
+        c.drawText(fit((if (t.app == PhoneMusic.SPINDLE) "Plex" else t.source).uppercase(), capsP, tw), tx, strip.centerY() - 5 * d, capsP)
+        val tp = android.text.TextPaint(softP).apply { color = Color.rgb(0x1E, 0x1E, 0x1E) }
+        c.drawText(fit(listOf(t.title, t.artist).filter { it.isNotEmpty() }.joinToString(" — "), tp, tw), tx, strip.centerY() + 15 * d, tp)
+        tap(strip) { act.open(Screen.MovePhone) }
+    }
+
+    private fun movePhoneScreen(c: Canvas) {
+        header(c, "Play on Sonos", back = true)
+        val t = m.phone
+        var y = headerH + 8 * d
+        if (t == null) { centered(c, "Nothing is playing\non this phone."); return }
+        run {
+            c.drawText(fit(t.title, rowP, width - 2 * pad), pad, y + 26 * d, rowP)
+            c.drawText(fit(listOf(t.artist, t.album).filter { it.isNotEmpty() }.joinToString(" · "), softP, width - 2 * pad), pad, y + 50 * d, softP)
+        }
+        y += 70 * d
+        c.drawLine(pad, y, width - pad, y, hair)
+        c.drawText("PLAY ON", pad, y + 30 * d, capsP)
+        y += 40 * d
+        val rowH = 64 * d
+        for (p in m.players) {
+            val box = RectF(pad, y, width - pad, y + rowH)
+            val on = p.uuid in m.moveTo
+            val b = RectF(box.left, box.centerY() - 14 * d, box.left + 28 * d, box.centerY() + 14 * d)
+            c.drawRoundRect(b, 5 * d, 5 * d, line)
+            if (on) c.drawRoundRect(RectF(b.left + 6 * d, b.top + 6 * d, b.right - 6 * d, b.bottom - 6 * d), 3 * d, 3 * d, ink)
+            c.drawText(fit(p.name, rowP, box.width() - 44 * d), box.left + 44 * d, box.centerY() + 8 * d, rowP)
+            tap(box) { act.toggleMoveSpeaker(p) }
+            c.drawLine(pad, box.bottom, width - pad, box.bottom, hair)
+            y += rowH
+        }
+        val n = m.moveTo.size
+        val top = height - footerH
+        m.note?.let { c.drawText(fit(it, softP, width - 2 * pad), pad, top - 10 * d, softP) }
+        if (n > 0) button(c, RectF(pad, top + 6 * d, width - pad, height - 10 * d), if (n == 1) "Play here" else "Play on $n speakers", filled = true) { act.movePhone() }
+        else c.drawText("Tick one or more speakers", width / 2f, top + footerH / 2 + 6 * d, softP.apply { textAlign = Paint.Align.CENTER }).also { softP.textAlign = Paint.Align.LEFT }
     }
 
     /** Preset cards, two per row: tap a card to set it up, tap its play button to start it. */
@@ -548,7 +701,8 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         val skey = "room-" + r.id
         val contentTop = y
         // Height of what scrolls: speaker rows (when grouped) plus the option rows.
-        val optionCount = 3 + (if (m.turntablePlayer() != null) 1 else 0)
+        val handedHere = m.handoff?.let { h -> r.members.any { it.uuid == h.lead } } == true
+        val optionCount = 3 + (if (m.turntablePlayer() != null) 1 else 0) + (if (handedHere) 1 else 0)
         val tvRows = listOfNotNull(s.surround?.let { Triple("Surrounds", "SurroundLevel", it) }, s.sub?.let { Triple("Sub", "SubGain", it) })
         val contentH = (if (grouped) 28 * d + r.members.size * 56 * d else 12 * d) + (if (tvRows.isEmpty()) 0f else 28 * d + tvRows.size * 56 * d) + optionCount * 64 * d + 8 * d
         val max = (contentH - (area.bottom - contentTop)).coerceAtLeast(0f)
@@ -600,6 +754,7 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         }
         // Rows
         val rows = buildList {
+            if (handedHere) m.handoff?.let { h -> add("Back to phone (${PhoneMusic.appName(h.app)})" to { act.backToPhone(r) }) }
             add("Sonos favorites" to { act.open(Screen.Favorites(r.coordinator.uuid)) })
             add("Plex library" to { act.open(Screen.Library(r.coordinator.uuid)) })
             m.turntablePlayer()?.let { add("Play the record player" to { act.turntable(r) }) }
@@ -741,15 +896,15 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         val others = m.players.filter { it.uuid != r.coordinator.uuid }
         val bottom = if (m.edited) height - footerH - 8 * d else height - 16 * d
         list(c, others, headerH + 40 * d, bottom, { cv, p, box ->
-            val inRoom = r.members.any { it.uuid == p.uuid }
+            val inRoom = p.uuid in m.groupDraft
             val b = RectF(box.left, box.centerY() - 14 * d, box.left + 28 * d, box.centerY() + 14 * d)
             cv.drawRoundRect(b, 5 * d, 5 * d, line)
             if (inRoom) cv.drawRoundRect(RectF(b.left + 6 * d, b.top + 6 * d, b.right - 6 * d, b.bottom - 6 * d), 3 * d, 3 * d, ink)
             cv.drawText(fit(p.name, rowP, box.width() - 50 * d), box.left + 44 * d, box.centerY() + 8 * d, rowP)
-        }) { act.toggleMember(r, it) }
+        }) { act.tickGroup(it) }
         if (m.edited) {
             val top = height - footerH
-            button(c, RectF(pad, top + 6 * d, width - pad, height - 10 * d), "Done", filled = true) { act.back() }
+            button(c, RectF(pad, top + 6 * d, width - pad, height - 10 * d), "Done", filled = true) { act.applyGroup(r) }
         }
     }
 
@@ -758,7 +913,7 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         c.drawText("Record player is plugged into:", pad, headerH + 32 * d, softP)
         val chosen = m.turntablePlayer()?.uuid
         val rows: List<Player?> = listOf<Player?>(null) + m.players
-        val toggleTop = height - footerH - 72 * d
+        val toggleTop = height - footerH - 136 * d
         list(c, rows, headerH + 44 * d, toggleTop - 8 * d, { cv, p, box ->
             val cx = box.left + 14 * d
             cv.drawCircle(cx, box.centerY(), 13 * d, line)
@@ -773,6 +928,12 @@ class RoomsView(context: Context, val m: Model, val act: Actions) : View(context
         c.drawRoundRect(sw, 15 * d, 15 * d, if (m.showAudiobooks) ink else plusFill)
         c.drawCircle(if (m.showAudiobooks) sw.right - 15 * d else sw.left + 15 * d, sw.centerY(), 11 * d, if (m.showAudiobooks) lightFill else ink)
         tap(tb) { act.toggleAudiobooks() }
+        // Permission to see what Apple Music plays on this phone (for "Move to").
+        val ab = RectF(pad, tb.bottom, width - pad, tb.bottom + 64 * d)
+        c.drawLine(pad, ab.top, width - pad, ab.top, hair)
+        c.drawText("Apple Music on this phone", pad, ab.centerY() + 8 * d, rowP)
+        c.drawText(if (m.phoneAccess) "Allowed" else "Allow", ab.right, ab.centerY() + 8 * d, softP.apply { textAlign = Paint.Align.RIGHT }); softP.textAlign = Paint.Align.LEFT
+        tap(ab) { act.phoneAccessSettings() }
         footerButtons(c, "Search for speakers again" to { act.search() })
     }
 

@@ -32,6 +32,9 @@ data class RoomState(
     val homeTheater: String? = null,
     val surround: Int? = null,
     val sub: Int? = null,
+    /** Where the current track is, from the speaker (0 for radio). */
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
 ) {
     val word get() = when { playing -> "Playing"; paused -> "Paused"; title.isNotEmpty() -> "Stopped"; else -> "" }
 }
@@ -165,8 +168,10 @@ object Sonos {
         val ht = room.members.firstOrNull { isHomeTheater(it) }
         val sur = ht?.let { h -> async { getEQ(h, "SurroundLevel") } }
         val sub = ht?.let { h -> async { getEQ(h, "SubGain") } }
-        describe(tag(t.await(), "CurrentTransportState"), p.await(), m.await(), everyone)
-            .copy(volume = v.await()?.let { tag(it, "CurrentVolume").toIntOrNull() } ?: 0,
+        val pos = p.await()
+        describe(tag(t.await(), "CurrentTransportState"), pos, m.await(), everyone)
+            .copy(positionMs = hms(tag(pos, "RelTime")), durationMs = hms(tag(pos, "TrackDuration")),
+                volume = v.await()?.let { tag(it, "CurrentVolume").toIntOrNull() } ?: 0,
                 speakerVolumes = each.awaitAll().mapNotNull { (k, x) -> x?.let { k to it } }.toMap(),
                 homeTheater = ht?.uuid, surround = sur?.await(), sub = sub?.await())
     }
@@ -228,6 +233,12 @@ object Sonos {
         play(ip)
     }
 
+    /** Jumps to a point in the current track. */
+    suspend fun seekTo(ip: String, positionMs: Long) {
+        val sec = positionMs / 1000
+        soap(ip, AVT, "Seek", "InstanceID" to 0, "Unit" to "REL_TIME", "Target" to "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60))
+    }
+
     /** Plays a speaker's line-in (e.g. the record player) in this room. */
     suspend fun playLineIn(room: Room, source: Player) {
         val ip = room.coordinator.ip
@@ -260,21 +271,103 @@ object Sonos {
         // TV sound must be played by the soundbar itself, so it leads the group.
         val tv = p.favorite.uri.takeIf { it.startsWith("x-sonos-htastream:") }?.removePrefix("x-sonos-htastream:")?.substringBefore(":")
         val order = if (tv != null) listOf(tv) + (p.speakers - tv) else p.speakers
+        val room = arrange(order, rooms)
+        val chosen = room.members
+        for (m in chosen) runCatching { setVolume(m, p.volumes[m.uuid] ?: 20) }
+        if (play) playFavorite(room, p.favorite)
+        return room
+    }
+
+    /** Groups exactly these speakers (by uuid, the first leads) and returns the resulting room. */
+    suspend fun arrange(order: List<String>, rooms: List<Room>): Room {
+        val everyone = rooms.flatMap { it.members }.associateBy { it.uuid }
         val chosen = order.mapNotNull { everyone[it] }
         val lead = chosen.firstOrNull() ?: throw SonosError("its speakers aren't on the network")
         val leadRoom = rooms.first { r -> r.members.any { it.uuid == lead.uuid } }
         if (leadRoom.coordinator.uuid != lead.uuid) leave(lead)
         for (m in leadRoom.members) if (m.uuid != lead.uuid && m !in chosen) leave(m)
         for (m in chosen.drop(1)) if (leadRoom.coordinator.uuid != lead.uuid || m !in leadRoom.members) join(m, Room(lead.uuid, lead, listOf(lead)))
-        for (m in chosen) runCatching { setVolume(m, p.volumes[m.uuid] ?: 20) }
-        val room = Room(lead.uuid, lead, chosen)
-        if (play) playFavorite(room, p.favorite)
-        return room
+        return Room(lead.uuid, lead, chosen)
     }
 
     /** A Plex album or artist for a preset; the tracks are looked up when the preset runs. */
     fun plexSource(kind: String, key: String, title: String) = Favorite(title, "plex-$kind:$key", "", "plex")
     val plexBrowse = Favorite("Plex library…", "plex-browse:", "", "plexbrowse")
+
+    // ---- Apple Music (service id 204) ----
+
+    /** The household's Apple Music account as Sonos knows it: its serial number (sn) and the cdudn token for metadata. */
+    data class AppleAccount(val sn: String, val token: String)
+
+    private val snRe = Regex("sid=204[^\"<]*?sn=(\\d+)|sn=(\\d+)[^\"<]*?sid=204")
+    private val tokenRe = Regex("SA_RINCON52231_X_#Svc52231-[^<\"]*?-Token")
+
+    private fun accountIn(text: String): AppleAccount? {
+        val t = unescape(unescape(text))
+        val m = snRe.find(t) ?: return null
+        val sn = m.groupValues[1].ifEmpty { m.groupValues[2] }
+        return AppleAccount(sn, tokenRe.find(t)?.value ?: "SA_RINCON52231_X_#Svc52231-0-Token")
+    }
+
+    /** Finds the Apple Music account from a Sonos favorite, or from anything a room is playing or has queued. */
+    suspend fun appleAccount(rooms: List<Room>): AppleAccount? {
+        val ip = rooms.firstOrNull()?.coordinator?.ip ?: return null
+        runCatching { favorites(ip) }.getOrNull()?.forEach { f -> accountIn(f.uri + " " + f.meta)?.let { return it } }
+        for (r in rooms) {
+            val cip = r.coordinator.ip
+            runCatching { soap(cip, AVT, "GetPositionInfo", "InstanceID" to 0) }.getOrNull()?.let { x -> accountIn(x)?.let { return it } }
+            runCatching { soap(cip, AVT, "GetMediaInfo", "InstanceID" to 0) }.getOrNull()?.let { x -> accountIn(x)?.let { return it } }
+            runCatching { soap(cip, CD, "Browse", "ObjectID" to "Q:0", "BrowseFlag" to "BrowseDirectChildren", "Filter" to "*", "StartingIndex" to 0, "RequestedCount" to 30, "SortCriteria" to "") }
+                .getOrNull()?.let { x -> accountIn(x)?.let { return it } }
+        }
+        return null
+    }
+
+    private fun appleDidl(id: String, parent: String, cls: String, title: String, token: String) =
+        "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" " +
+            "xmlns:r=\"urn:schemas-rinconnetworks-com:metadata-1-0/\" xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\">" +
+            "<item id=\"$id\" parentID=\"$parent\" restricted=\"true\"><dc:title>${escape(title)}</dc:title><upnp:class>$cls</upnp:class>" +
+            "<desc id=\"cdudn\" nameSpace=\"urn:schemas-rinconnetworks-com:metadata-1-0/\">$token</desc></item></DIDL-Lite>"
+
+    /**
+     * Plays an Apple Music catalog song in [room], with the rest of its album after it, starting at [positionMs].
+     * Falls back to the song on its own if the album can't be queued.
+     */
+    private fun appleSongUri(id: Long, acct: AppleAccount) = "x-sonos-http:song%3a$id.mp4?sid=204&flags=8224&sn=${acct.sn}"
+    private fun appleSongDidl(id: Long, albumId: Long, title: String, acct: AppleAccount) =
+        appleDidl("10032020song%3a$id", "1004206calbum%3a$albumId", "object.item.audioItem.musicTrack", title, acct.token)
+
+    /**
+     * Plays one Apple Music catalog song in [room] straight away, starting at [positionMs].
+     * (Queueing the whole album first made Sonos fetch it from Apple before playing: seconds of silence.)
+     */
+    suspend fun playApple(room: Room, acct: AppleAccount, songId: Long, albumId: Long, title: String, positionMs: Long, step: (String) -> Unit = {}) {
+        val ip = room.coordinator.ip
+        soap(ip, AVT, "RemoveAllTracksFromQueue", "InstanceID" to 0)
+        soap(ip, AVT, "AddURIToQueue", "InstanceID" to 0, "EnqueuedURI" to appleSongUri(songId, acct),
+            "EnqueuedURIMetaData" to appleSongDidl(songId, albumId, title, acct), "DesiredFirstTrackNumberEnqueued" to 0, "EnqueueAsNext" to 0)
+        step("queued")
+        soap(ip, AVT, "SetAVTransportURI", "InstanceID" to 0, "CurrentURI" to "x-rincon-queue:${room.coordinator.uuid}#0", "CurrentURIMetaData" to "")
+        if (positionMs > 3000) {
+            // Jump before playing where Sonos allows it, so it starts at the right spot; else jump just after.
+            val sec = positionMs / 1000
+            val target = "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60)
+            val early = runCatching { soap(ip, AVT, "Seek", "InstanceID" to 0, "Unit" to "REL_TIME", "Target" to target) }.isSuccess
+            play(ip); step("play sent")
+            if (!early) runCatching { soap(ip, AVT, "Seek", "InstanceID" to 0, "Unit" to "REL_TIME", "Target" to target) }
+        } else { play(ip); step("play sent") }
+    }
+
+    /** Adds Apple Music songs to the end of the room's queue (the rest of an album). */
+    suspend fun queueAppleSongs(room: Room, acct: AppleAccount, albumId: Long, songs: List<Pair<Long, String>>) {
+        val ip = room.coordinator.ip
+        for (chunk in songs.chunked(16)) {
+            soap(ip, AVT, "AddMultipleURIsToQueue", "InstanceID" to 0, "UpdateID" to 0, "NumberOfURIs" to chunk.size,
+                "EnqueuedURIs" to chunk.joinToString(" ") { appleSongUri(it.first, acct) },
+                "EnqueuedURIsMetaData" to chunk.joinToString(" ") { appleSongDidl(it.first, albumId, it.second, acct) },
+                "ContainerURI" to "", "ContainerMetaData" to "", "DesiredFirstTrackNumberEnqueued" to 0, "EnqueueAsNext" to 0)
+        }
+    }
 
     /** Things a preset can play that aren't Sonos favorites: a soundbar's TV input or a speaker's line-in. */
     fun tvSource(p: Player) = Favorite("TV sound · ${p.name}", "x-sonos-htastream:${p.uuid}:spdif", "", "tv")
@@ -371,6 +464,9 @@ object Sonos {
 
     private fun attrs(s: String): Map<String, String> =
         Regex("([\\w:]+)=\"([^\"]*)\"").findAll(s).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
+
+    /** "0:03:21" → milliseconds; anything else → 0. */
+    fun hms(x: String): Long = x.split(":").mapNotNull { it.toLongOrNull() }.takeIf { it.size == 3 }?.let { (h, m, s) -> (h * 3600 + m * 60 + s) * 1000 } ?: 0
 
     fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
 
