@@ -2,6 +2,14 @@
 
 A calm Sonos remote for Android e-ink devices (built for the BOOX Palma 3, but it runs on any Android phone). It talks straight to the speakers on your Wi-Fi: there's no Sonos account sign-in and no cloud.
 
+<p align="center">
+  <img src="docs/screenshots/home.png" width="30%" alt="Home: presets and rooms">
+  <img src="docs/screenshots/home-phone.png" width="30%" alt="Play on Sonos strip">
+  <img src="docs/screenshots/room-tv.png" width="30%" alt="Soundbar room with surrounds and sub">
+</p>
+
+**[Download the latest APK](../../releases/latest)**
+
 - **Rooms at a glance:** what's playing in each room, its volume, and Pause all
 - **Room page:** play/pause, skip, and group volume. In a group, each speaker gets its own volume and a ⊗ to drop it from the group. The player stays fixed while the rest scrolls
 - **Soundbars:** the room page shows Surrounds and Sub levels (−15…+15), so you can turn the rears or the sub up or down for each film
